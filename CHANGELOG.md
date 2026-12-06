@@ -6,7 +6,7 @@ The project follows [Semantic Versioning](https://semver.org/). Internal
 modules remain implementation details unless they are listed in
 `PUBLIC_API.md`.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-06
 
 ### Configuration
 
