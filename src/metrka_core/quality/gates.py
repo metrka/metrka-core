@@ -74,6 +74,25 @@ class BronzeOutput:
 
 
 @dataclass(frozen=True, slots=True)
+class ReconciledTotals:
+    """What the contract's total reconciliation compared, one metrics mapping per group.
+
+    ``parent`` is the total row's value (Florida) and ``children`` what the check texts
+    call the rows that add up to it (counties). ``group_by`` and ``residual`` (the label of
+    the added row, Unallocated) come from the same reconciliation. ``warn_only`` follows
+    ``negative_difference: warn``: a lower total is then a warning.
+    """
+
+    measure_column: str
+    groups: tuple[Mapping[str, Any], ...]
+    parent: str
+    children: str
+    group_by: tuple[str, ...] = ()
+    residual: str | None = None
+    warn_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class SilverTable:
     """A Silver table and the columns its contract expects."""
 
@@ -82,6 +101,7 @@ class SilverTable:
     expected_columns: tuple[str, ...]
     source_file_name: str
     output_files: tuple[QualityOutputFile, ...] = ()
+    reconciled_totals: ReconciledTotals | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +285,27 @@ def check_silver_output(
             table.output_files,
         ),
     ]
+
+    totals = table.reconciled_totals
+
+    if totals is not None:
+        checks.append(
+            _check(
+                f"{key}.totals_not_lower",
+                f"{totals.parent} total is not lower than the sum of the {totals.children}",
+                f"{target};column={totals.measure_column}",
+                tables.totals_not_lower,
+                totals.groups,
+                measure_column=totals.measure_column,
+                parent=totals.parent,
+                children=totals.children,
+                group_by=totals.group_by,
+                residual=totals.residual,
+                severity=(
+                    QualitySeverity.WARNING if totals.warn_only else QualitySeverity.BLOCKING
+                ),
+            )
+        )
 
     rules = config.rules_for(key)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -13,6 +14,7 @@ from metrka_core.quality.config import parse_quality_config
 from metrka_core.quality.gates import (
     BronzeOutput,
     LandedFile,
+    ReconciledTotals,
     RunIds,
     SilverTable,
     check_bronze_output,
@@ -226,3 +228,69 @@ def test_rules_for_other_tables_do_not_run(tmp_path: Path) -> None:
     )
 
     assert len(store.runs) == 3
+
+
+def _reconciled(tmp_path: Path, *, difference: int, warn_only: bool) -> SilverTable:
+    groups = (
+        {"group": {"reporting_year": 2022}, "difference": 51},
+        {"group": {"reporting_year": 2023}, "difference": difference},
+    )
+    return replace(
+        _silver(pd.DataFrame({"count": [1]}), tmp_path),
+        reconciled_totals=ReconciledTotals(
+            measure_column="count",
+            groups=groups,
+            parent="Florida",
+            children="counties",
+            group_by=("reporting_year",),
+            residual="Unallocated",
+            warn_only=warn_only,
+        ),
+    )
+
+
+def test_a_lower_total_is_a_warning_when_the_contract_allows_it(tmp_path: Path) -> None:
+    store = RecordingStore()
+
+    result = check_silver_output(
+        _reconciled(tmp_path, difference=-8, warn_only=True),
+        config=parse_quality_config({"version": 1}),
+        ids=IDS,
+        store=store,
+    )
+
+    check_id = "ws.stream.post_silver.beds.totals_not_lower"
+    assert store.status_by_id()[check_id] == "failed"
+    assert not result.failed
+    assert result.failed_check_ids == [check_id]
+    definition = next(item for item in store.definitions if item["check_id"] == check_id)
+    assert definition["severity"] == "warning"
+    assert definition["target"] == "table_key=beds;column=count"
+    assert definition["check_name"] == "Florida total is not lower than the sum of the counties"
+    assert definition["default_params"] == {
+        "measure_column": "count",
+        "parent": "Florida",
+        "children": "counties",
+        "group_by": ["reporting_year"],
+        "residual": "Unallocated",
+    }
+    assert definition["description"] == (
+        "The Florida total is at least the sum of the counties in count."
+    )
+
+
+def test_matched_totals_pass_and_tables_without_reconciliation_skip_the_check(
+    tmp_path: Path,
+) -> None:
+    store = RecordingStore()
+    config = parse_quality_config({"version": 1})
+
+    check_silver_output(
+        _reconciled(tmp_path, difference=0, warn_only=False), config=config, ids=IDS, store=store
+    )
+    check_silver_output(
+        _silver(pd.DataFrame({"a": [1]}), tmp_path), config=config, ids=IDS, store=store
+    )
+
+    totals_runs = [run for run in store.runs if run["check_id"].endswith(".totals_not_lower")]
+    assert [run["status"] for run in totals_runs] == ["passed"]

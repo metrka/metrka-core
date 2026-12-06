@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +19,9 @@ from typing import Any
 import pandas as pd
 
 from metrka_core.lineage.transformation import (
+    AutomaticColumnEvidence,
+    TransformationEvidence,
+    TransformationEvidenceKind,
     TransformationImpact,
     TransformationObservation,
     write_transformation_details,
@@ -37,12 +40,19 @@ from metrka_core.pipeline.silver.fingerprints import (
 )
 from metrka_core.pipeline.silver.version_period import VersionPeriod
 from metrka_core.quality.config import QualityConfig
-from metrka_core.quality.gates import RunIds, SilverTable, check_silver_input, check_silver_output
+from metrka_core.quality.gates import (
+    ReconciledTotals,
+    RunIds,
+    SilverTable,
+    check_silver_input,
+    check_silver_output,
+)
 from metrka_core.quality.models import QualityOutputFile
 from metrka_core.quality.store import QualityCheckStore
 from metrka_core.storage.atomic_writes import atomic_write_text
 from metrka_core.storage.checksums import sha256_file
 from metrka_core.storage.save import save_table
+from metrka_core.transform.ops.reconciliation import children_name
 from metrka_core.transform.ops.split import published_column_rules
 from metrka_core.transform.schema import apply_transformation
 
@@ -285,6 +295,7 @@ def build_silver_table(
                 expected_columns=tuple(canonical_columns),
                 source_file_name=source_file_name,
                 output_files=quality_output_files,
+                reconciled_totals=_reconciled_totals(table_cfg, transformation_result.evidence),
             ),
             config=quality_config,
             ids=quality_ids,
@@ -485,6 +496,34 @@ def _utc_isoformat(value: datetime) -> str:
         value = value.replace(tzinfo=UTC)
 
     return value.astimezone(UTC).isoformat()
+
+
+def _reconciled_totals(
+    table_cfg: dict[str, Any], evidence: Sequence[TransformationEvidence]
+) -> ReconciledTotals | None:
+    """What the contract's total reconciliation compared, for the post-Silver check."""
+
+    config = table_cfg.get("parent_child_reconciliation")
+
+    if config is None:
+        return None
+
+    residual = config.get("residual") or {}
+
+    return ReconciledTotals(
+        measure_column=str(config["measure_column"]),
+        groups=tuple(
+            item.metrics
+            for item in evidence
+            if isinstance(item, AutomaticColumnEvidence)
+            and item.kind is TransformationEvidenceKind.PARENT_CHILD_RECONCILIATION
+        ),
+        parent=str(config["parent"]["equals"]),
+        children=children_name(config),
+        group_by=tuple(str(column) for column in config["group_by"]),
+        residual=str(residual["label_value"]) if "label_value" in residual else None,
+        warn_only=config.get("negative_difference", "fail") == "warn",
+    )
 
 
 def _preview_date_columns(table_cfg: dict[str, Any]) -> set[str]:

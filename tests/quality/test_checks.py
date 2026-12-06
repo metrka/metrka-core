@@ -234,3 +234,97 @@ def test_decimal_examples_are_json_safe() -> None:
 
     assert outcome.actual["examples"] == ["-1.5"]
     json.dumps(outcome.actual)
+
+
+def _total(year: int, parent: int, child: int) -> dict[str, object]:
+    return {
+        "group": {"reporting_year": year},
+        "parent_total": parent,
+        "child_total": child,
+        "difference": parent - child,
+    }
+
+
+FLORIDA = {
+    "parent": "Florida",
+    "children": "counties",
+    "group_by": ("reporting_year",),
+    "residual": "Unallocated",
+}
+
+
+def test_totals_not_lower_names_each_lower_total() -> None:
+    groups = [_total(2022, 36996, 36945), _total(2023, 43333, 43341), _total(2024, 10, 10)]
+
+    outcome = tables.totals_not_lower(groups, measure_column="arrests_count", **FLORIDA)
+
+    assert outcome.status is QualityStatus.FAILED
+    assert outcome.summary == (
+        "In reporting_year 2023, the Florida total (43,333) is 8 lower than the sum of the "
+        "counties (43,341). No Unallocated row was added for that reporting_year. "
+        "In every other reporting_year (2 in all), the Florida total is at least the sum of "
+        "the counties."
+    )
+    assert outcome.expected == {
+        "column": "arrests_count",
+        "rule": "Florida total >= sum of the counties",
+    }
+    assert outcome.actual["lower_total_count"] == 1
+    assert outcome.actual["lower_totals"] == [
+        {
+            "group": {"reporting_year": 2023},
+            "parent_total": 43333,
+            "child_total": 43341,
+            "difference": -8,
+        }
+    ]
+    json.dumps(outcome.actual)
+
+
+def test_totals_not_lower_passes_matched_and_higher_totals() -> None:
+    outcome = tables.totals_not_lower(
+        [_total(2020, 45449, 45178), _total(2024, 10, 10)], measure_column="count", **FLORIDA
+    )
+
+    assert outcome.status is QualityStatus.PASSED
+    assert outcome.summary == (
+        "In every reporting_year (2 in all), the Florida total is at least the sum of the counties."
+    )
+
+
+def test_totals_not_lower_lists_several_lower_totals_without_a_residual() -> None:
+    groups = [_total(2014, 100, 102), _total(2023, 83101, 83201)]
+
+    outcome = tables.totals_not_lower(
+        groups,
+        measure_column="beds_count",
+        parent="Tennessee",
+        children="other rows",
+        group_by=("reporting_year", "sex"),
+    )
+
+    assert outcome.summary == (
+        "In reporting_year 2014, the Tennessee total (100) is 2 lower than the sum of the "
+        "other rows (102). In reporting_year 2023, the Tennessee total (83,101) is 100 lower "
+        "than the sum of the other rows (83,201)."
+    )
+
+
+def test_totals_not_lower_reads_decimal_differences() -> None:
+    lower = {"group": {"year": 2023}, "difference": "-0.5"}
+
+    outcome = tables.totals_not_lower([lower], measure_column="rate", **FLORIDA)
+
+    assert outcome.status is QualityStatus.FAILED
+    assert outcome.summary.startswith(
+        "In year 2023, the Florida total is 0.5 lower than the sum of the counties."
+    )
+
+
+def test_totals_not_lower_skips_groups_without_values() -> None:
+    outcome = tables.totals_not_lower(
+        [{"group": {"year": 2005}, "difference": None}], measure_column="count", **FLORIDA
+    )
+
+    assert outcome.status is QualityStatus.SKIPPED
+    assert outcome.summary == "No Florida totals of count were compared."

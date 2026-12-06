@@ -355,20 +355,46 @@ def test_a_dataset_says_what_its_source_profile_says_unless_it_says_otherwise(
     assert meta["methodology"]["timing"] == "As of December 31."
 
 
-def test_limitations_add_up_from_source_then_table_shape_then_dataset(tmp_path: Path) -> None:
+def test_a_datasets_own_limitations_come_before_its_source_and_table_shape(tmp_path: Path) -> None:
     _profiles(tmp_path, charts_source=CHARTS_SOURCE, county_rate=RATE_SHAPE)
     contract_path = _write(
         tmp_path / "source" / "beds" / "conf" / "beds.yaml",
         {
-            "meta": {"uses": "charts_source", "methodology": {"limitations": ["Beds caveat."]}},
+            "meta": {
+                "uses": "charts_source",
+                "methodology": {"limitations": ["Beds caveat.", "Second beds caveat."]},
+            },
             "tables": {"beds": {"uses": "county_rate"}, "beds_again": {"uses": "county_rate"}},
         },
     )
 
     limitations = load_contract(contract_path)["meta"]["methodology"]["limitations"]
 
-    # Each sentence once, in the order source, table shape, dataset.
-    assert limitations == ["Shared source caveat.", "Rate caveat.", "Beds caveat."]
+    # Each sentence once: the dataset's own in its order, then source, then table shape.
+    assert limitations == [
+        "Beds caveat.",
+        "Second beds caveat.",
+        "Shared source caveat.",
+        "Rate caveat.",
+    ]
+
+
+def test_a_dataset_that_repeats_a_profile_limitation_lists_it_among_its_own(tmp_path: Path) -> None:
+    _profiles(tmp_path, charts_source=CHARTS_SOURCE, county_rate=RATE_SHAPE)
+    contract_path = _write(
+        tmp_path / "source" / "beds" / "conf" / "beds.yaml",
+        {
+            "meta": {
+                "uses": "charts_source",
+                "methodology": {"limitations": ["Rate caveat.", "Beds caveat."]},
+            },
+            "tables": {"beds": {"uses": "county_rate"}},
+        },
+    )
+
+    limitations = load_contract(contract_path)["meta"]["methodology"]["limitations"]
+
+    assert limitations == ["Rate caveat.", "Beds caveat.", "Shared source caveat."]
 
 
 def test_a_dataset_reads_in_its_own_order_before_what_profiles_add(tmp_path: Path) -> None:
