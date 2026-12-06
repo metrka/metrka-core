@@ -45,6 +45,7 @@ def test_removes_parent_when_child_sum_matches() -> None:
         "column": "geography_name",
         "value": "Unallocated",
     }
+    assert result.evidence[0].metrics["children"] == "other rows"
     assert result.evidence[0].reason == (
         "The geography_name = Florida row was compared with the sum of the other rows "
         "as declared in the data contract."
@@ -71,6 +72,102 @@ def test_rejects_child_sum_greater_than_parent_total() -> None:
 
     with pytest.raises(ValueError, match="Child total exceeds parent total"):
         reconcile_parent_child_rows(source, CONFIG)
+
+
+def test_warns_when_child_sum_is_greater_than_parent_total(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = _table(florida=25, alachua=10, baker=20)
+    config = {**CONFIG, "negative_difference": "warn", "children_name": "counties"}
+
+    with caplog.at_level("WARNING", logger="metrka_core.transform.ops.reconciliation"):
+        result = reconcile_parent_child_rows(source, config)
+
+    assert result.data["geography_name"].tolist() == ["Alachua", "Baker"]
+    assert result.data["licensed_bed_count"].tolist() == [10, 20]
+
+    evidence = result.evidence[0]
+    assert evidence.affected_row_count == 0
+    assert evidence.metrics["parent_total"] == 25
+    assert evidence.metrics["child_total"] == 30
+    assert evidence.metrics["difference"] == -5
+    assert evidence.metrics["derived_row_count"] == 0
+    assert evidence.metrics["children"] == "counties"
+    assert evidence.reason == (
+        "The geography_name = Florida row was compared with the sum of the counties as "
+        "declared in the data contract. The counties add up to more than it, so no "
+        "Unallocated row was added."
+    )
+    assert (
+        "Child total exceeds parent total: group={'reporting_year': 2002, 'indicator_id': '0321'}, "
+        "parent_total=25, child_total=30, difference=-5; no residual row is added."
+    ) in caplog.text
+
+
+def test_negative_difference_must_be_fail_or_warn(tmp_path) -> None:
+    import yaml
+
+    from metrka_core.transform.validation import ContractValidationError, validate_contract_file
+
+    contract = {
+        "tables": {
+            "beds": {
+                "columns": {
+                    "County": {"rename_to": "geography_name", "cast_to": "string"},
+                    "Count": {"rename_to": "licensed_bed_count", "cast_to": "int"},
+                    "Year": {"rename_to": "reporting_year", "cast_to": "int"},
+                },
+                "canonical_order": ["geography_name", "licensed_bed_count", "reporting_year"],
+                "parent_child_reconciliation": {
+                    **CONFIG,
+                    "group_by": ["reporting_year"],
+                    "negative_difference": "ignore",
+                },
+            }
+        }
+    }
+    path = tmp_path / "contract.yaml"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    with pytest.raises(ContractValidationError, match="negative_difference must be"):
+        validate_contract_file(path)
+
+    contract["tables"]["beds"]["parent_child_reconciliation"]["negative_difference"] = "warn"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    validate_contract_file(path)
+
+
+@pytest.mark.parametrize("children_name", ["", "  ", 3])
+def test_children_name_must_be_a_text(tmp_path, children_name: object) -> None:
+    import yaml
+
+    from metrka_core.transform.validation import ContractValidationError, validate_contract_file
+
+    reconciliation = {**CONFIG, "group_by": ["reporting_year"], "negative_difference": "fail"}
+    contract = {
+        "tables": {
+            "beds": {
+                "columns": {
+                    "County": {"rename_to": "geography_name", "cast_to": "string"},
+                    "Count": {"rename_to": "licensed_bed_count", "cast_to": "int"},
+                    "Year": {"rename_to": "reporting_year", "cast_to": "int"},
+                },
+                "canonical_order": ["geography_name", "licensed_bed_count", "reporting_year"],
+                "parent_child_reconciliation": {**reconciliation, "children_name": children_name},
+            }
+        }
+    }
+    path = tmp_path / "contract.yaml"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    with pytest.raises(ContractValidationError, match="children_name must be a text"):
+        validate_contract_file(path)
+
+    contract["tables"]["beds"]["parent_child_reconciliation"]["children_name"] = "counties"
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+
+    validate_contract_file(path)
 
 
 def test_schema_transformation_applies_parent_child_reconciliation() -> None:

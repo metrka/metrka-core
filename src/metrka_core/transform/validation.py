@@ -490,12 +490,23 @@ def _validate_parent_child_reconciliation(
         "remove_parent",
         "negative_difference",
         "missing_child_values",
+        "children_name",
     }
     unknown_keys = sorted(set(config) - allowed_keys)
 
     if unknown_keys:
         raise ContractValidationError(
             f"{table_name}: unsupported parent_child_reconciliation keys: {unknown_keys}"
+        )
+
+    children_name = config.get("children_name")
+
+    if children_name is not None and (
+        not isinstance(children_name, str) or not children_name.strip()
+    ):
+        raise ContractValidationError(
+            f"{table_name}: parent_child_reconciliation.children_name must be a text, "
+            "such as 'counties'"
         )
 
     available_columns = set(final_columns)
@@ -601,9 +612,10 @@ def _validate_parent_child_reconciliation(
 
     negative_difference = config.get("negative_difference")
 
-    if negative_difference != "fail":
+    if negative_difference not in {"fail", "warn"}:
         raise ContractValidationError(
-            f"{table_name}: parent_child_reconciliation.negative_difference must be 'fail'"
+            f"{table_name}: parent_child_reconciliation.negative_difference must be "
+            "'fail' or 'warn'"
         )
 
     missing_child_values = config.get("missing_child_values", "fail")

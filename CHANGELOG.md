@@ -6,6 +6,45 @@ The project follows [Semantic Versioning](https://semver.org/). Internal
 modules remain implementation details unless they are listed in
 `PUBLIC_API.md`.
 
+## [Unreleased]
+
+### Configuration
+
+- `parent_child_reconciliation` accepts `negative_difference: warn`. When the
+  child rows of a group add up to more than the parent row, the table is no
+  longer stopped: the parent row is removed or kept as `remove_parent` says,
+  no residual row is added, a warning names the group and both totals, and
+  the `parent_child_reconciliation` evidence keeps both totals and the
+  negative difference. `fail` stays the only behaviour unless a contract sets
+  `warn`. Contracts that use it are refused by 1.2.0. The Silver engine hash
+  changes, so approve the new engine release; every Silver dataset then
+  rebuilds once with unchanged data.
+- `parent_child_reconciliation` accepts `children_name`: what texts call the
+  rows that add up to the parent row, such as `counties`. The quality check
+  below and the reconciliation evidence use it; without it they say "other
+  rows". The evidence keeps the name in its metrics as `children`, so a
+  catalog can say "Sum of 67 counties", and its reason names the residual row
+  by its label (`Unallocated`) instead of "residual row". Contracts that set it
+  are refused by 1.2.0.
+- A contract's own `methodology.limitations` now come before the ones its
+  profiles add, so a reader sees what is particular to the dataset first. The
+  profiles' limitations follow in the old order, the meta profile's before the
+  table profiles', and a sentence still appears once. The expanded contract
+  changes for every dataset that has limitations of its own and from a
+  profile: its Silver rebuilds once with unchanged data, and a published
+  version shows the new order with its next data version.
+
+### Quality
+
+- A table with `parent_child_reconciliation` gets the post-Silver check
+  `<table>.totals_not_lower`, named after the parent row and `children_name`,
+  such as "Florida total is not lower than the sum of the counties". The check
+  reads what the reconciliation compared, since the total row is gone from the
+  finished table. A lower total reads, for example: "In reporting_year 2023,
+  the Florida total (83,101) is 100 lower than the sum of the counties
+  (83,201). No Unallocated row was added for that reporting_year." It is a
+  warning with `negative_difference: warn` and does not block publication; with
+  `fail` the table stops before the check, so it always passes there.
 
 ## [1.2.0] - 2026-11-12
 

@@ -48,12 +48,14 @@ tables:
     return contract
 
 
-def _reconciliation_contract(tmp_path: Path) -> Path:
+def _reconciliation_contract(
+    tmp_path: Path, *, negative_difference: str = "fail", children_name: str = "counties"
+) -> Path:
     contract = tmp_path / "conf" / "reconciliation.yaml"
     contract.parent.mkdir(parents=True, exist_ok=True)
 
     contract.write_text(
-        """
+        f"""
 tables:
   people:
     columns:
@@ -86,7 +88,8 @@ tables:
         label_value: Unallocated
 
       remove_parent: true
-      negative_difference: fail
+      negative_difference: {negative_difference}
+      children_name: {children_name}
 
     canonical_order:
       - geography_name
@@ -293,3 +296,45 @@ def test_builder_persists_parent_child_reconciliation_evidence(tmp_path: Path) -
     ]
     assert output["geography_name"].tolist() == ["Alachua", "Baker", "Unallocated"]
     assert output["licensed_bed_count"].tolist() == ["10", "20", "5"]
+
+
+def test_builder_records_a_lower_total_as_a_warning_check(tmp_path: Path) -> None:
+    source = tmp_path / "people.csv"
+    source.write_text(
+        (
+            "County,Count,reporting_year,cid_id\n"
+            "Florida,25,2002,0321\n"
+            "Alachua,10,2002,0321\n"
+            "Baker,20,2002,0321\n"
+        ),
+        encoding="utf-8",
+    )
+    quality_store = MagicMock()
+
+    result = _build(
+        tmp_path=tmp_path,
+        source=source,
+        contract_path=_reconciliation_contract(tmp_path, negative_difference="warn"),
+        quality_store=quality_store,
+    )
+
+    definitions = [
+        call.args[0] for call in quality_store.upsert_quality_check_definition.call_args_list
+    ]
+    runs = [call.args[0] for call in quality_store.insert_quality_check_run.call_args_list]
+    definition = next(item for item in definitions if item["check_type"] == "totals_not_lower")
+    run = next(item for item in runs if item["check_id"] == definition["check_id"])
+
+    assert definition["severity"] == "warning"
+    assert definition["check_name"] == "Florida total is not lower than the sum of the counties"
+    assert run["status"] == "failed"
+    assert run["actual"]["lower_totals"][0]["difference"] == -5
+    assert run["result_summary"] == (
+        "In reporting_year 2002, indicator_id 0321, the Florida total (25) is 5 lower than the "
+        "sum of the counties (30). No Unallocated row was added for that combination of "
+        "reporting_year and indicator_id."
+    )
+
+    data_path = next(path for path in result.staged_paths if path.suffix == ".csv")
+    output = pd.read_csv(data_path, dtype=str)
+    assert output["geography_name"].tolist() == ["Alachua", "Baker"]

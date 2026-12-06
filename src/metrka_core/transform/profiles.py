@@ -36,10 +36,12 @@ A meta profile gives what every dataset of a source says about itself::
 
 and a contract names it with ``meta: {uses: <name>, ...}``. The dataset's ``meta`` is the
 meta profile, then the methodology of its table profiles, then the contract's own
-``meta``. Mappings merge key by key and the later value wins; limitations add up in that
-order, each sentence once; any other list is replaced. The contract's own keys keep the
-order it wrote them in, and what only a profile adds follows, so a dataset reads in the
-order its author chose.
+``meta``. Mappings merge key by key and the later value wins; any list but limitations is
+replaced. Limitations add up, each sentence once: the contract's own come first, in its
+order, and the profiles' follow, the meta profile's before the table profiles'. A reader
+sees what is particular to the dataset before the caveats every dataset of the source
+shares. The contract's own keys keep the order it wrote them in, and what only a profile
+adds follows, so a dataset reads in the order its author chose.
 
 Profiles are looked up from the contract upward: first beside ``conf`` (a dataset folder
 or a flat workspace), then one level higher (the source folder above dataset folders).
@@ -152,6 +154,7 @@ def expand_profiles(contract: dict[str, Any], *, contract_path: Path) -> dict[st
         for methodology in table_methodologies:
             combined = _merge(combined, {"methodology": methodology})
         combined = _merge(combined, meta)
+        _own_limitations_first(combined, meta)
         if meta_profile is not None:
             combined = {"profile": meta_profile.name, **combined}
         expanded["meta"] = combined
@@ -290,6 +293,25 @@ def _merge(base: Any, over: Any, path: tuple[str, ...] = ()) -> Any:
         return collected
 
     return copy.deepcopy(over)
+
+
+def _own_limitations_first(combined: dict[str, Any], own_meta: Mapping[str, Any]) -> None:
+    """Move the contract's own limitations ahead of the ones its profiles added."""
+
+    own_methodology = own_meta.get("methodology")
+    own = own_methodology.get("limitations") if isinstance(own_methodology, Mapping) else None
+    methodology = combined.get("methodology")
+    if not isinstance(own, list) or not isinstance(methodology, dict):
+        return
+    collected = methodology.get("limitations")
+    if not isinstance(collected, list):
+        return
+
+    first: list[Any] = []
+    for sentence in own:
+        if sentence not in first:
+            first.append(sentence)
+    methodology["limitations"] = first + [item for item in collected if item not in first]
 
 
 def _apply_contract(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from numbers import Number
 from typing import Any
@@ -150,6 +150,113 @@ def forbidden_values(table: pd.DataFrame, *, column: str, values: Sequence[Any])
         f"is never one of {list(values)}",
         broken=f"is one of {list(values)}",
     )
+
+
+def totals_not_lower(
+    groups: Sequence[Mapping[str, Any]],
+    *,
+    measure_column: str,
+    parent: str,
+    children: str,
+    group_by: Sequence[str] = (),
+    residual: str | None = None,
+) -> Outcome:
+    """The ``parent`` total is at least the sum of the ``children`` in ``measure_column``.
+
+    ``groups`` are the metrics the total reconciliation recorded, one per group: the
+    group values, the parent and child totals and their difference. The total row is
+    gone from the finished table, so the check reads them instead of the table.
+
+    The texts name the rows as a reader knows them: ``parent`` is the total row's value
+    (Florida), ``children`` the rows that add up to it (counties), ``group_by`` the columns
+    of one group (reporting_year), and ``residual`` the row the reconciliation adds for
+    the part of a total the children do not cover (Unallocated).
+    """
+
+    compared = [group for group in groups if group.get("difference") is not None]
+
+    if not compared:
+        return Outcome.skipped(f"No {parent} totals of {measure_column} were compared.")
+
+    lower = [group for group in compared if _decimal(group["difference"]) < 0]
+    each = _each_group(group_by)
+    at_least = f"the {parent} total is at least the sum of the {children}."
+
+    if not lower:
+        summary = f"In every {each} ({len(compared)} in all), {at_least}"
+    else:
+        sentences = [_lower_total_text(group, parent, children) for group in lower]
+        if residual is not None:
+            added_for = f"that {each}" if len(lower) == 1 else "them"
+            sentences.append(f"No {residual} row was added for {added_for}.")
+        others = len(compared) - len(lower)
+        if others:
+            sentences.append(f"In every other {each} ({others} in all), {at_least}")
+        summary = " ".join(sentences)
+
+    return Outcome.of(
+        not lower,
+        summary,
+        expected={"column": measure_column, "rule": f"{parent} total >= sum of the {children}"},
+        actual={
+            "compared_total_count": len(compared),
+            "lower_total_count": len(lower),
+            "lower_totals": [
+                {
+                    "group": group.get("group"),
+                    "parent_total": group.get("parent_total"),
+                    "child_total": group.get("child_total"),
+                    "difference": group.get("difference"),
+                }
+                for group in lower
+            ],
+        },
+    )
+
+
+def _lower_total_text(group: Mapping[str, Any], parent: str, children: str) -> str:
+    """One lower total with both sums, when the metrics have them."""
+
+    lower_by = _amount(-_decimal(group["difference"]))
+    parent_total, child_total = group.get("parent_total"), group.get("child_total")
+    where = _group_text(group.get("group"))
+
+    if parent_total is None or child_total is None:
+        return f"In {where}, the {parent} total is {lower_by} lower than the sum of the {children}."
+
+    return (
+        f"In {where}, the {parent} total ({_amount(parent_total)}) is {lower_by} lower than "
+        f"the sum of the {children} ({_amount(child_total)})."
+    )
+
+
+def _each_group(group_by: Sequence[str]) -> str:
+    """What one group is called: ``reporting_year``, or a combination of columns."""
+
+    columns = list(group_by)
+
+    if not columns:
+        return "group"
+
+    if len(columns) == 1:
+        return columns[0]
+
+    return f"combination of {', '.join(columns[:-1])} and {columns[-1]}"
+
+
+def _amount(value: object) -> str:
+    """A number with thousands separators: 83,101."""
+
+    return f"{_decimal(value):,}"
+
+
+def _group_text(group: object) -> str:
+    """Name a group by its values, such as ``reporting_year 2023``."""
+
+    if not isinstance(group, Mapping) or not group:
+        return "group"
+
+    return ", ".join(f"{column} {value}" for column, value in group.items())
 
 
 def _rows_rule(

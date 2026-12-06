@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
@@ -14,6 +15,8 @@ from metrka_core.lineage.transformation.models import (
     TransformationEvidenceStatus,
 )
 from metrka_core.transform.result import TransformationResult
+
+logger = logging.getLogger(__name__)
 
 
 def _plain_scalar(value: Any) -> Any:
@@ -40,6 +43,16 @@ def _require_columns(table: pd.DataFrame, *, columns: set[str]) -> None:
         raise KeyError(f"Parent-child reconciliation columns not found: {missing}")
 
 
+def children_name(config: Mapping[str, Any]) -> str:
+    """What texts call the rows that add up to the parent row.
+
+    The contract may name them with ``children_name``, such as ``counties``; without it
+    they are the "other rows".
+    """
+
+    return str(config.get("children_name") or "other rows")
+
+
 def reconcile_parent_child_rows(
     table: pd.DataFrame, config: Mapping[str, Any]
 ) -> TransformationResult:
@@ -49,6 +62,10 @@ def reconcile_parent_child_rows(
     ``missing_child_values: allow`` for a source that leaves small counts blank. Then the
     row stays as it is, the shown values are summed, and the residual row holds what the
     children do not show.
+
+    Children that add up to more than the parent fail the reconciliation, unless the
+    contract sets ``negative_difference: warn``. Then the group gets no residual row, a
+    warning is logged, and the evidence keeps both totals and the negative difference.
     """
 
     group_by = list(config["group_by"])
@@ -62,6 +79,8 @@ def reconcile_parent_child_rows(
     label_value = residual_config["label_value"]
     remove_parent = config["remove_parent"]
     allow_missing_children = config.get("missing_child_values", "fail") == "allow"
+    warn_on_negative_difference = config.get("negative_difference", "fail") == "warn"
+    children = children_name(config)
 
     _require_columns(table, columns={*group_by, parent_column, measure_column, label_column})
 
@@ -111,12 +130,13 @@ def reconcile_parent_child_rows(
                     column_name=measure_column,
                     affected_row_count=0,
                     reason=(
-                        f"The {parent_column} = {_plain_scalar(parent_value)} row and every "
-                        "other row of the group have no value, so there was nothing to compare."
+                        f"The {parent_column} = {_plain_scalar(parent_value)} row and the "
+                        f"{children} have no value, so there was nothing to compare."
                     ),
                     metrics={
                         "parent": {"column": parent_column, "value": _plain_scalar(parent_value)},
                         "residual": {"column": label_column, "value": _plain_scalar(label_value)},
+                        "children": children,
                         "group": {
                             column: _plain_scalar(parent_rows.iloc[0][column])
                             for column in group_by
@@ -144,13 +164,21 @@ def reconcile_parent_child_rows(
 
         group_values = {column: _plain_scalar(parent_rows.iloc[0][column]) for column in group_by}
 
-        if difference < 0:
-            raise ValueError(
+        children_exceed_parent = bool(difference < 0)
+
+        if children_exceed_parent:
+            message = (
                 "Child total exceeds parent total: "
                 f"group={group_values}, "
                 f"parent_total={_plain_scalar(parent_total)}, "
-                f"child_total={_plain_scalar(child_total)}"
+                f"child_total={_plain_scalar(child_total)}, "
+                f"difference={_plain_scalar(difference)}"
             )
+
+            if not warn_on_negative_difference:
+                raise ValueError(message)
+
+            logger.warning("%s; no residual row is added.", message)
 
         if remove_parent:
             output_frames.append(child_rows)
@@ -189,12 +217,20 @@ def reconcile_parent_child_rows(
                 affected_row_count=derived_row_count,
                 reason=(
                     f"The {parent_column} = {_plain_scalar(parent_value)} row was compared "
-                    "with the sum of the other rows as declared in the data contract."
+                    f"with the sum of the {children} as declared in the data contract."
+                    + (
+                        f" The {children} add up to more than it, so no "
+                        f"{_plain_scalar(label_value)} row was added."
+                        if children_exceed_parent
+                        else ""
+                    )
                 ),
                 metrics={
                     # Name the rows, so the evidence explains itself without the contract.
                     "parent": {"column": parent_column, "value": _plain_scalar(parent_value)},
                     "residual": {"column": label_column, "value": _plain_scalar(label_value)},
+                    # What the rows that were added up are called, such as "counties".
+                    "children": children,
                     "group": group_values,
                     "parent_total": _plain_scalar(parent_total),
                     "child_total": _plain_scalar(child_total),
