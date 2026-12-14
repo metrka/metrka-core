@@ -41,6 +41,7 @@ EXPECTED_TABLES = {
     ("catalog", "dataset_category_memberships"),
     ("catalog", "dataset_tags"),
     ("catalog", "dataset_tag_memberships"),
+    ("catalog", "dataset_series_memberships"),
     ("meta", "marshaled_files"),
     ("meta", "silver_materializations"),
     ("meta", "silver_engine_releases"),
