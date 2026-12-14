@@ -68,11 +68,13 @@ def _table(*columns: tuple[str, str, str]) -> dict[str, Any]:
 RECORDS_TABLE = _table(("County", "geography_name", "string"), ("Year", "reporting_year", "int"))
 
 
-def _contract(tables: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "meta": {"version": "1", "category": "health-medicine", "tags": ["test"]},
-        "tables": tables,
-    }
+def _contract(tables: dict[str, Any], *, series: str | None = None) -> dict[str, Any]:
+    meta: dict[str, Any] = {"version": "1", "category": "health-medicine", "tags": ["test"]}
+
+    if series is not None:
+        meta["series"] = series
+
+    return {"meta": meta, "tables": tables}
 
 
 def _validate(
@@ -81,12 +83,14 @@ def _validate(
     main: dict[str, Any],
     tables: dict[str, Any],
     quality: dict[str, Any] | None = None,
+    series: str | None = None,
 ) -> Any:
     folder = tmp_path / "src" / STREAM
     conf = folder / "conf"
     conf.mkdir(parents=True)
     (conf / "main.yaml").write_text(yaml.safe_dump(main), encoding="utf-8")
-    (conf / f"{STREAM}.yaml").write_text(yaml.safe_dump(_contract(tables)), encoding="utf-8")
+    contract = _contract(tables, series=series)
+    (conf / f"{STREAM}.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
     (conf / "quality.yaml").write_text(yaml.safe_dump(quality or {"version": 1}), encoding="utf-8")
     registry = tmp_path / "workspaces.local.yaml"
     registry.write_text(
@@ -196,6 +200,35 @@ def test_coverage_without_table_needs_a_one_table_contract(tmp_path: Path) -> No
             main=_main_yaml(bronze_assembly={"strategy": "xlsx_rows", "output_filename": "a.csv"}),
             tables={"a": RECORDS_TABLE, "b": RECORDS_TABLE},
         )
+
+
+def test_a_dataset_in_a_series_takes_its_period_from_temporal_coverage(tmp_path: Path) -> None:
+    result = _validate(
+        tmp_path, main=_main_yaml(), tables={"records": RECORDS_TABLE}, series="records_by_year"
+    )
+
+    assert result.silver_table_names == ("records",)
+
+
+def test_a_dataset_in_a_series_needs_temporal_coverage(tmp_path: Path) -> None:
+    main = _main_yaml()
+    del main["streams"][STREAM]["silver"]["temporal_coverage"]
+
+    with pytest.raises(RuntimeError) as raised:
+        _validate(tmp_path, main=main, tables={"records": RECORDS_TABLE}, series="records_by_year")
+
+    message = str(raised.value)
+    assert f"stream '{STREAM}': the contract names meta.series 'records_by_year'" in message
+    assert "main.yaml needs silver.temporal_coverage" in message
+
+
+def test_a_dataset_outside_a_series_needs_no_temporal_coverage(tmp_path: Path) -> None:
+    main = _main_yaml()
+    del main["streams"][STREAM]["silver"]["temporal_coverage"]
+
+    result = _validate(tmp_path, main=main, tables={"records": RECORDS_TABLE})
+
+    assert result.silver_table_names == ("records",)
 
 
 def test_bronze_file_feeds_the_table_named_like_it(tmp_path: Path) -> None:

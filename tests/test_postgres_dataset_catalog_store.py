@@ -1,4 +1,4 @@
-"""Tests for catalog categories and tags registered from Silver contracts."""
+"""Tests for catalog categories, tags and series registered from Silver contracts."""
 
 from __future__ import annotations
 
@@ -92,6 +92,36 @@ def test_invalid_tags_are_rejected_before_the_catalog_changes(
     session.transaction.assert_not_called()
 
 
+def test_the_series_a_contract_names_is_stored_with_its_contract_hash() -> None:
+    session, cursor = _session()
+
+    _register(session, tags=["county"], series="hrsa_uds_awardees")
+
+    (upsert,) = _calls(cursor, "INSERT INTO catalog.dataset_series_memberships")
+    assert upsert.args[1] == (DATASET_ID, "hrsa_uds_awardees", CONTRACT_HASH)
+    assert "ON CONFLICT (dataset_id) DO UPDATE SET" in " ".join(upsert.args[0].split())
+    assert _calls(cursor, "DELETE FROM catalog.dataset_series_memberships") == []
+
+
+def test_a_contract_without_a_series_takes_its_dataset_out_of_any_series() -> None:
+    session, cursor = _session()
+
+    _register(session, tags=["county"])
+
+    (delete,) = _calls(cursor, "DELETE FROM catalog.dataset_series_memberships")
+    assert delete.args[1] == (DATASET_ID,)
+    assert _calls(cursor, "INSERT INTO catalog.dataset_series_memberships") == []
+
+
+def test_an_invalid_series_is_rejected_before_the_catalog_changes() -> None:
+    session, _ = _session()
+
+    with pytest.raises(ValueError, match="meta.series must be lowercase letters"):
+        _register(session, tags=["county"], series="HRSA UDS")
+
+    session.transaction.assert_not_called()
+
+
 def _session() -> tuple[MagicMock, MagicMock]:
     session = MagicMock()
     cursor = session.cursor.return_value.__enter__.return_value
@@ -99,16 +129,23 @@ def _session() -> tuple[MagicMock, MagicMock]:
     return session, cursor
 
 
-def _register(session: MagicMock, *, tags: list[Any]) -> None:
+def _register(session: MagicMock, *, tags: list[Any], series: str | None = None) -> None:
+    meta: dict[str, object] = {"category": "health-medicine", "tags": tags}
+
+    if series is not None:
+        meta["series"] = series
+
     PostgresDatasetCatalogStore(session).register_dataset_catalog_from_contract(
-        dataset_id=DATASET_ID,
-        contract_hash=CONTRACT_HASH,
-        contract={"meta": {"category": "health-medicine", "tags": tags}},
+        dataset_id=DATASET_ID, contract_hash=CONTRACT_HASH, contract={"meta": meta}
     )
 
 
 def _statement_index(statements: list[str], prefix: str) -> int:
     return next(index for index, sql in enumerate(statements) if sql.startswith(prefix))
+
+
+def _calls(cursor: MagicMock, statement: str) -> list[Any]:
+    return [call for call in cursor.execute.call_args_list if statement in call.args[0]]
 
 
 def _membership_calls(cursor: MagicMock) -> list[Any]:

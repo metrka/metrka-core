@@ -956,3 +956,66 @@ def _stored_tags(dataset_id: str) -> list[tuple[int, str, str]]:
             (int(tag_position), str(tag_slug), str(tag_label))
             for tag_position, tag_slug, tag_label in cursor.fetchall()
         ]
+
+
+def test_dataset_catalog_store_keeps_the_series_its_contract_names() -> None:
+    suffix = uuid4().hex
+    dataset_id = f"series_test.records_{suffix}"
+    first, renamed = f"records_{suffix}", f"renamed_records_{suffix}"
+
+    try:
+        with PostgresSession(_test_dsn(), assume_role="metrka_etl") as session:
+            store = PostgresDatasetCatalogStore(session)
+
+            store.register_dataset_catalog_from_contract(
+                dataset_id=dataset_id,
+                contract_hash="a" * 64,
+                contract={"meta": {"category": "health-medicine", "series": first}},
+            )
+            first_series = _stored_series(dataset_id)
+
+            # A contract that renames its series moves the dataset to the new one.
+            store.register_dataset_catalog_from_contract(
+                dataset_id=dataset_id,
+                contract_hash="b" * 64,
+                contract={"meta": {"category": "health-medicine", "series": renamed}},
+            )
+            renamed_series = _stored_series(dataset_id)
+
+            # A contract without a series takes the dataset out of it.
+            store.register_dataset_catalog_from_contract(
+                dataset_id=dataset_id,
+                contract_hash="c" * 64,
+                contract={"meta": {"category": "health-medicine"}},
+            )
+            no_series = _stored_series(dataset_id)
+
+        assert first_series == [(first, "a" * 64)]
+        assert renamed_series == [(renamed, "b" * 64)]
+        assert no_series == []
+    finally:
+        with psycopg.connect(_test_dsn()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM catalog.dataset_series_memberships WHERE dataset_id = %s",
+                (dataset_id,),
+            )
+            cursor.execute(
+                "DELETE FROM catalog.dataset_category_memberships WHERE dataset_id = %s",
+                (dataset_id,),
+            )
+
+
+def _stored_series(dataset_id: str) -> list[tuple[str, str]]:
+    with psycopg.connect(_test_dsn()) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT series_slug, contract_hash
+            FROM catalog.dataset_series_memberships
+            WHERE dataset_id = %s
+            """,
+            (dataset_id,),
+        )
+        return [
+            (str(series_slug), str(contract_hash))
+            for series_slug, contract_hash in cursor.fetchall()
+        ]
