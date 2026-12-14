@@ -6,6 +6,36 @@ The project follows [Semantic Versioning](https://semver.org/). Internal
 modules remain implementation details unless they are listed in
 `PUBLIC_API.md`.
 
+## [Unreleased]
+
+### Configuration
+
+- A Silver contract may name the series its dataset belongs to in
+  `meta.series`, such as `hrsa_uds_awardees`. A series links datasets that are
+  periods of one publication, such as a source that publishes each year as its
+  own file. The value is written like a dataset folder name: lowercase letters,
+  digits and underscores, starting with a letter. A meta profile may set it.
+  `metrka workspace validate` refuses any other value. And a dataset whose
+  contract names a series must set `silver.temporal_coverage` in `main.yaml`,
+  because the periods of a series are ordered by it. Earlier releases ignore
+  the key. Adding or changing `series` changes the contract, so the dataset's
+  Silver rebuilds once with unchanged data.
+
+### Catalog
+
+- Each Silver build records the series its contract names in
+  `catalog.dataset_series_memberships`, with the contract hash, in the same
+  transaction as the dataset's category and tags. A contract that renames its
+  series moves the dataset to the new one; a contract without a series takes
+  the dataset out of it.
+
+### Operations
+
+- Migration `0002_dataset_series` creates `catalog.dataset_series_memberships`.
+  Run `python -m metrka_core.metadata.migrations upgrade head` with migration
+  credentials before the pipeline: it refuses a metadata database still on
+  `0001_initial`.
+
 ## [1.3.0] - 2026-12-06
 
 ### Configuration
