@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from metrka_core.metadata.postgres import PostgresSession
+from metrka_core.transform.validation import contract_series
 
 
 def _contract_tag(value: object) -> tuple[str, str]:
@@ -38,7 +39,7 @@ def _contract_tags(tags: list[object]) -> list[tuple[str, str]]:
 
 
 class PostgresDatasetCatalogStore:
-    """Persist dataset categories and tags in PostgreSQL."""
+    """Persist dataset categories, tags and series in PostgreSQL."""
 
     def __init__(self, session: PostgresSession) -> None:
         self._session = session
@@ -66,6 +67,7 @@ class PostgresDatasetCatalogStore:
             raise ValueError("Silver contract meta.tags must be a list")
 
         contract_tags = _contract_tags(tags)
+        series_slug = contract_series(contract, where=f"dataset_id={dataset_id}")
 
         with self._session.transaction(), self._session.cursor() as cur:
             cur.execute(
@@ -178,4 +180,34 @@ class PostgresDatasetCatalogStore:
                             updated_at = now()
                         """,
                     (dataset_id, tag_slug, tag_position, tag_label, contract_hash),
+                )
+            if series_slug is None:
+                cur.execute(
+                    """
+                        DELETE FROM catalog.dataset_series_memberships
+                        WHERE dataset_id = %s
+                        """,
+                    (dataset_id,),
+                )
+            else:
+                cur.execute(
+                    """
+                        INSERT INTO catalog.dataset_series_memberships (
+                            dataset_id,
+                            series_slug,
+                            contract_hash,
+                            updated_at
+                        )
+                        VALUES (
+                            %s,
+                            %s,
+                            %s,
+                            now()
+                        )
+                        ON CONFLICT (dataset_id) DO UPDATE SET
+                            series_slug = EXCLUDED.series_slug,
+                            contract_hash = EXCLUDED.contract_hash,
+                            updated_at = now()
+                        """,
+                    (dataset_id, series_slug, contract_hash),
                 )

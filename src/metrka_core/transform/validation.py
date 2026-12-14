@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import collections
 import logging
+import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,7 @@ ALLOWED_COLUMNS_RULE_KEYS = {
 }
 
 ALLOWED_CASE_TYPES = {"upper", "lower", "title"}
+_SERIES_PATTERN = re.compile(r"[a-z][a-z0-9_]*\Z")
 
 
 class ContractValidationError(ValueError):
@@ -52,6 +55,7 @@ def validate_contract_file(path: Path) -> dict[str, Any]:
     7. supported rule keys only
     8. normalize_values rules are structurally valid and carry non-empty reasons
     9. supported cast types only
+    10. meta.series, when given, is a series slug
 
     Returns parsed YAML mapping if valid.
     Raises ContractValidationError if invalid.
@@ -81,9 +85,34 @@ def validate_contract_file(path: Path) -> dict[str, Any]:
         _validate_supported_cast_types(table_name, columns)
         _validate_parent_child_reconciliation(table_name, table_cfg, renamed_columns)
 
+    contract_series(data, where=str(path))
+
     logger.info("Silver contract validation passed: %s tables=%d", path, len(tables))
 
     return data
+
+
+def contract_series(contract: Mapping[str, Any], *, where: str) -> str | None:
+    """Return the series the contract's meta names, or None when it names none.
+
+    A series links datasets that are periods of one publication, such as a source that
+    publishes each year as its own file. Each period is its own dataset with its own
+    contract and the series tells readers of the catalog that they belong together.
+    """
+
+    meta = contract.get("meta")
+    series = meta.get("series") if isinstance(meta, Mapping) else None
+
+    if series is None:
+        return None
+
+    if not isinstance(series, str) or _SERIES_PATTERN.fullmatch(series) is None:
+        raise ContractValidationError(
+            f"{where}: meta.series must be lowercase letters, digits and underscores, "
+            f"starting with a letter, such as hrsa_uds_awardees; got {series!r}"
+        )
+
+    return series
 
 
 def _validate_contract_loads(path: Path) -> dict[str, Any]:

@@ -15,6 +15,7 @@ from typing import Any
 from metrka_core.datasets.source_config import SourceConfig, StreamConfig
 from metrka_core.quality.config import contract_tables
 from metrka_core.storage.config_store import ConfigStore
+from metrka_core.transform.validation import contract_series
 
 
 def match_bronze_tables(
@@ -87,6 +88,7 @@ def validate_dataset_links(
             reference=silver.get("temporal_coverage"),
             published=published,
         )
+        problems += _series_problems(where=where, contract=contract, silver=silver)
 
         for position, highlight in enumerate(stream.extra.get("catalog", {}).get("highlights", [])):
             problems += _table_reference_problems(
@@ -170,6 +172,22 @@ def _version_period_problems(
         f"{where} silver.version_period.column {column!r} is not a Bronze column. It is read "
         "from Bronze before renaming, so use a contract source column or filename metadata "
         f"column: {sorted(bronze_columns)}."
+    ]
+
+
+def _series_problems(
+    *, where: str, contract: Mapping[str, Any], silver: Mapping[str, Any]
+) -> list[str]:
+    """A dataset in a series needs temporal coverage, the only record of its period."""
+
+    series = contract_series(contract, where=where)
+
+    if series is None or silver.get("temporal_coverage") is not None:
+        return []
+
+    return [
+        f"{where}: the contract names meta.series {series!r}, so main.yaml needs "
+        "silver.temporal_coverage. Readers of the catalog order the periods of a series by it."
     ]
 
 
